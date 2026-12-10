@@ -283,6 +283,8 @@ func (m *Model) resumeFromCache() tea.Cmd {
 			queue.Title = "Search: " + strings.TrimPrefix(queue.ID, "search:")
 		}
 		m.youtubeMusicQueue = queue
+		// Opening its playlist reads it, should the restore not replace it.
+		m.youtubeMusicQueueStale = true
 		m.musicRestoreTrackIndex = 0
 		m.musicRestorePosition = max(0, time.Duration(restored.PositionMillis)*time.Millisecond)
 		m.musicRestorePaused = restored.Paused

@@ -21,6 +21,7 @@ var (
 	pendingBucket    = []byte("pending-plays")
 	libraryBucket    = []byte("library")
 	syncBucket       = []byte("server-sync")
+	savedBucket      = []byte("saved")
 )
 
 type Store struct {
@@ -302,6 +303,45 @@ func (store *Store) SaveLibrary(library Library) error {
 		return fmt.Errorf("save library: %w", err)
 	}
 	return nil
+}
+
+// SaveCopy keeps value under key, such as the playlists last read from
+// YouTube Music, which then show at once while they are read again.
+func (store *Store) SaveCopy(key string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	err = store.db.Update(func(tx *bolt.Tx) error {
+		bucket, err := tx.CreateBucketIfNotExists(savedBucket)
+		if err != nil {
+			return err
+		}
+		return bucket.Put([]byte(key), data)
+	})
+	if err != nil {
+		return fmt.Errorf("save copy: %w", err)
+	}
+	return nil
+}
+
+// Copy reads the copy saved under key into value, reporting whether there
+// is one. A nil value only checks.
+func (store *Store) Copy(key string, value any) bool {
+	found := false
+	_ = store.db.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(savedBucket)
+		if bucket == nil {
+			return nil
+		}
+		data := bucket.Get([]byte(key))
+		if data == nil {
+			return nil
+		}
+		found = value == nil || json.Unmarshal(data, value) == nil
+		return nil
+	})
+	return found
 }
 
 func (store *Store) Close() error {

@@ -34,6 +34,9 @@ type youtubeMusicLibraryMsg struct {
 	account   youtubemusic.Account
 	playlists []youtubemusic.Playlist
 	err       error
+	// saved marks the copy saved when the library was last read, shown
+	// while BMP signs in.
+	saved bool
 }
 
 type youtubeMusicPlaylistMsg struct {
@@ -41,6 +44,9 @@ type youtubeMusicPlaylistMsg struct {
 	// serverEdits are the playlist's edits on the BMP server, if any.
 	serverEdits *musicstore.Edits
 	err         error
+	// saved marks the copy saved when the playlist was last read, and
+	// refresh the playlist read again behind it.
+	saved, refresh bool
 }
 
 type youtubeMusicPlaybackMsg struct {
@@ -166,6 +172,7 @@ type Model struct {
 	youtubeMusicDeleteStatus      string
 	youtubeMusicDeleteStatusError bool
 	youtubeMusicLoading           bool
+	youtubeMusicSigningIn         bool
 	youtubeMusicErr               error
 	youtubeMusicPlayer            playback.Player
 	youtubeMusicPlayback          playback.Snapshot
@@ -289,6 +296,7 @@ func New() Model {
 		setupOpen:                  setupNeeded(persistedSettings.Browser),
 		setupFolder:                setupFolderInput,
 		youtubeMusicLoading:        !setupNeeded(persistedSettings.Browser),
+		youtubeMusicSigningIn:      !setupNeeded(persistedSettings.Browser),
 		youtubeMusicPlayingIndex:   -1,
 		youtubeMusicLoopTrackIndex: -1,
 		youtubeMusicShuffle:        persistedSettings.Shuffle,
@@ -369,11 +377,21 @@ func applyTextInputTheme(input *textinput.Model, colors theme.Theme) {
 
 func (m Model) Init() tea.Cmd {
 	commands := []tea.Cmd{tea.SetWindowTitle(m.terminalTitle), tick(), readMusicCacheSize(m.youtubeMusicCache)}
-	if !m.setupOpen {
-		commands = append(commands, readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser))
-	}
+	// In order: the saved song resumes, the saved library shows, then BMP
+	// signs in and reads it again.
+	var startup []tea.Cmd
 	if m.persistedSettings.Music.Valid {
-		commands = append(commands, func() tea.Msg { return resumeMsg{} })
+		startup = append(startup, func() tea.Msg { return resumeMsg{} })
+	}
+	if !m.setupOpen {
+		var playlists []youtubemusic.Playlist
+		if m.youtubeMusicStore != nil && m.youtubeMusicStore.Copy(libraryKey, &playlists) {
+			startup = append(startup, func() tea.Msg { return youtubeMusicLibraryMsg{playlists: playlists, saved: true} })
+		}
+		startup = append(startup, readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser, m.youtubeMusicStore))
+	}
+	if len(startup) > 0 {
+		commands = append(commands, tea.Sequence(startup...))
 	}
 	// Check for an update once startup's own work is under way.
 	commands = append(commands, tea.Tick(10*time.Second, func(time.Time) tea.Msg { return updateCheckMsg{} }))
@@ -392,7 +410,13 @@ func spectrumRefreshActive(state playback.State) bool {
 	return state == playback.StateOpening || state == playback.StateBuffering || state == playback.StatePlaying
 }
 
-func readYouTubeMusicLibrary(parent context.Context, browser string) tea.Cmd {
+const libraryKey = "library"
+
+func playlistKey(id string) string {
+	return "playlist/" + id
+}
+
+func readYouTubeMusicLibrary(parent context.Context, browser string, store *musicstore.Store) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
@@ -410,20 +434,47 @@ func readYouTubeMusicLibrary(parent context.Context, browser string) tea.Cmd {
 		if accountErr != nil {
 			account = youtubemusic.Account{}
 		}
+		if store != nil {
+			_ = store.SaveCopy(libraryKey, playlists)
+		}
 		return youtubeMusicLibraryMsg{client: client, account: account, playlists: playlists}
 	}
 }
 
-func readYouTubeMusicPlaylist(parent context.Context, client *youtubemusic.Client, server *serverapi.Client, cache *musiccache.Cache, store *musicstore.Store, id string) tea.Cmd {
+// openPlaylist shows the playlist id: its saved copy at once, read again
+// behind it once signed in, else as read from YouTube Music.
+func (m *Model) openPlaylist(id string) tea.Cmd {
+	read := readYouTubeMusicPlaylist(m.appContext, m.youtubeMusicClient, m.server, m.youtubeMusicCache, m.youtubeMusicStore, id, false)
+	if m.youtubeMusicStore == nil || !m.youtubeMusicStore.Copy(playlistKey(id), nil) {
+		return read
+	}
+	cache, store := m.youtubeMusicCache, m.youtubeMusicStore
+	saved := func() tea.Msg {
+		var playlist youtubemusic.Playlist
+		store.Copy(playlistKey(id), &playlist)
+		useDownloadedIDs(&playlist, cache, store)
+		return youtubeMusicPlaylistMsg{playlist: playlist, saved: true}
+	}
+	if m.youtubeMusicClient == nil {
+		// Signing in reads the open playlist again.
+		return saved
+	}
+	return tea.Sequence(saved, readYouTubeMusicPlaylist(m.appContext, m.youtubeMusicClient, m.server, cache, store, id, true))
+}
+
+func readYouTubeMusicPlaylist(parent context.Context, client *youtubemusic.Client, server *serverapi.Client, cache *musiccache.Cache, store *musicstore.Store, id string, refresh bool) tea.Cmd {
 	return func() tea.Msg {
 		if client == nil {
-			return youtubeMusicPlaylistMsg{err: errors.New("YouTube Music is not configured")}
+			return youtubeMusicPlaylistMsg{err: errors.New("YouTube Music is not configured"), refresh: refresh}
 		}
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		playlist, err := client.GetPlaylist(ctx, id)
+		if err == nil && store != nil {
+			_ = store.SaveCopy(playlistKey(id), playlist)
+		}
 		useDownloadedIDs(&playlist, cache, store)
-		msg := youtubeMusicPlaylistMsg{playlist: playlist, err: err}
+		msg := youtubeMusicPlaylistMsg{playlist: playlist, err: err, refresh: refresh}
 		if err == nil && server != nil && !playlist.Owned {
 			if edits, err := server.Edits(ctx, id); err == nil {
 				msg.serverEdits = &edits
@@ -571,13 +622,46 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 
 	case youtubeMusicLibraryMsg:
+		if msg.saved {
+			m.youtubeMusicLoading = false
+			m.youtubeMusicPlaylists = msg.playlists
+			m.syncSearchRow()
+			restoredPlaylistID := m.persistedSettings.Music.PlaylistID
+			if m.musicRestorePending && m.youtubeMusicStore != nil && m.youtubeMusicStore.Copy(playlistKey(restoredPlaylistID), nil) {
+				for index, playlist := range m.youtubeMusicPlaylists {
+					if playlist.ID == restoredPlaylistID && !searchPlaylist(playlist) {
+						m.youtubeMusicPlaylistSelected = index
+						m.youtubeMusicLoading = true
+						return m, m.openPlaylist(restoredPlaylistID)
+					}
+				}
+			}
+			return m, nil
+		}
 		m.youtubeMusicLoading = false
+		m.youtubeMusicSigningIn = false
 		m.youtubeMusicErr = msg.err
 		m.youtubeMusicClient = msg.client
 		m.youtubeMusicAccount = msg.account
+		selectedID := ""
+		if m.youtubeMusicPlaylistSelected < len(m.youtubeMusicPlaylists) {
+			selectedID = m.youtubeMusicPlaylists[m.youtubeMusicPlaylistSelected].ID
+		}
 		m.youtubeMusicPlaylists = msg.playlists
 		m.youtubeMusicPlaylistSelected = min(m.youtubeMusicPlaylistSelected, max(0, len(m.youtubeMusicPlaylists)-1))
+		for index, playlist := range m.youtubeMusicPlaylists {
+			if playlist.ID == selectedID {
+				m.youtubeMusicPlaylistSelected = index
+			}
+		}
 		m.syncSearchRow()
+		// An open playlist, such as one shown from its saved copy, stays
+		// open while it is read again, which restores the saved song should
+		// it wait for the sign-in.
+		if msg.err == nil && m.youtubeMusicView == youtubeMusicPlaylistView && m.youtubeMusicPlaylist.ID != "" {
+			return m, tea.Batch(m.startServerSync(), readYouTubeMusicPlaylist(m.appContext, m.youtubeMusicClient, m.server,
+				m.youtubeMusicCache, m.youtubeMusicStore, m.youtubeMusicPlaylist.ID, !m.musicRestorePending))
+		}
 		m.youtubeMusicView = youtubeMusicLibraryView
 		m.youtubeMusicPlaylist = youtubemusic.Playlist{}
 		m.youtubeMusicTrackSelected = 0
@@ -590,7 +674,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 				}
 				m.youtubeMusicPlaylistSelected = index
 				m.youtubeMusicLoading = true
-				return m, tea.Batch(readYouTubeMusicPlaylist(m.appContext, m.youtubeMusicClient, m.server, m.youtubeMusicCache, m.youtubeMusicStore, restoredPlaylistID), m.startServerSync())
+				return m, tea.Batch(readYouTubeMusicPlaylist(m.appContext, m.youtubeMusicClient, m.server, m.youtubeMusicCache, m.youtubeMusicStore, restoredPlaylistID, false), m.startServerSync())
 			}
 			m.musicRestorePending = false
 		}
@@ -599,12 +683,34 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 
 	case youtubeMusicPlaylistMsg:
-		m.youtubeMusicLoading = false
-		m.youtubeMusicErr = msg.err
+		selectedVideoID := ""
+		if msg.refresh {
+			// A playlist read again behind its saved copy replaces it only
+			// while it is open, keeping the selected song.
+			if msg.err == nil && m.youtubeMusicQueue.ID == msg.playlist.ID {
+				m.youtubeMusicQueueStale = true
+			}
+			if msg.err != nil || m.youtubeMusicView != youtubeMusicPlaylistView || m.youtubeMusicPlaylist.ID != msg.playlist.ID {
+				return m, nil
+			}
+			if index := m.youtubeMusicTrackSelected; index >= 0 && index < len(m.youtubeMusicPlaylist.Tracks) {
+				selectedVideoID = m.youtubeMusicPlaylist.Tracks[index].VideoID
+			}
+		} else {
+			m.youtubeMusicLoading = false
+			m.youtubeMusicErr = msg.err
+		}
 		// Restore is one-shot: it applies only to the saved playlist, and any
-		// playlist result, including a failed fetch, ends it.
+		// playlist result, including a failed fetch, ends it. A saved copy
+		// leaves it to the playlist read after signing in, unless the song
+		// already plays from the music folder.
 		restoring := m.musicRestorePending && msg.err == nil && msg.playlist.ID == m.persistedSettings.Music.PlaylistID
-		m.musicRestorePending = false
+		resumed := m.youtubeMusicPlayingVideoID == m.persistedSettings.Music.VideoID || (m.youtubeMusicResolving && m.youtubeMusicPendingIndex < 0)
+		if restoring && msg.saved && m.youtubeMusicClient == nil && !resumed {
+			restoring = false
+		} else {
+			m.musicRestorePending = false
+		}
 		if msg.err == nil {
 			m.youtubeMusicEdits = musicstore.Edits{}
 			// Owned playlists change on YouTube Music itself, so they keep no edits.
@@ -666,7 +772,6 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 				}
 				if index >= 0 {
 					// The song may already play, resumed from the music folder.
-					resumed := m.youtubeMusicPlayingVideoID == restored.VideoID || (m.youtubeMusicResolving && m.youtubeMusicPendingIndex < 0)
 					m.queueBrowsedPlaylist()
 					m.youtubeMusicTrackSelected = index
 					m.youtubeMusicLoopTrackIndex = restored.LoopTrackIndex
@@ -680,6 +785,14 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 					m.musicRestorePosition = max(0, time.Duration(restored.PositionMillis)*time.Millisecond)
 					m.musicRestorePaused = restored.Paused
 					playCommand = m.requestYouTubeTrack(index)
+				}
+			}
+			if selectedVideoID != "" {
+				for index, track := range m.youtubeMusicPlaylist.Tracks {
+					if track.VideoID == selectedVideoID {
+						m.youtubeMusicTrackSelected = index
+						break
+					}
 				}
 			}
 			return m, playCommand
@@ -960,15 +1073,20 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 				}
 			}
 		case "ctrl+r":
-			if !m.youtubeMusicLoading {
+			if !m.youtubeMusicLoading && !m.youtubeMusicSigningIn {
 				m.youtubeMusicLoading = true
+				m.youtubeMusicSigningIn = true
 				m.youtubeMusicErr = nil
 				m.youtubeMusicQueueStale = true
-				return m, readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser)
+				return m, readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser, m.youtubeMusicStore)
 			}
 		case "enter":
 			if m.youtubeMusicView == youtubeMusicLibraryView && !m.youtubeMusicLoading && len(m.youtubeMusicPlaylists) > 0 {
 				selected := m.youtubeMusicPlaylists[m.youtubeMusicPlaylistSelected]
+				if m.youtubeMusicClient == nil && (m.youtubeMusicStore == nil || !m.youtubeMusicStore.Copy(playlistKey(selected.ID), nil)) {
+					// Still signing in, with no saved copy to show.
+					break
+				}
 				m.youtubeMusicLoading = true
 				m.youtubeMusicErr = nil
 				if selected.ID == m.youtubeMusicQueue.ID && !m.youtubeMusicQueueStale {
@@ -976,7 +1094,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 					queue := m.youtubeMusicQueue
 					return m, func() tea.Msg { return youtubeMusicPlaylistMsg{playlist: queue} }
 				}
-				return m, readYouTubeMusicPlaylist(m.appContext, m.youtubeMusicClient, m.server, m.youtubeMusicCache, m.youtubeMusicStore, selected.ID)
+				return m, m.openPlaylist(selected.ID)
 			}
 			if m.youtubeMusicView == youtubeMusicPlaylistView && !m.youtubeMusicResolving {
 				if !m.browsingQueue() {

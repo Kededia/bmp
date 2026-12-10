@@ -73,6 +73,9 @@ func syncServer(parent context.Context, server *serverapi.Client, store *musicst
 				if err != nil {
 					continue
 				}
+				if store != nil {
+					_ = store.SaveCopy(playlistKey(listed.ID), playlist)
+				}
 				useDownloadedIDs(&playlist, cache, store)
 				if store != nil && !playlist.Owned {
 					if edits, err := store.Edits(playlist.ID); err == nil {

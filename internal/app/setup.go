@@ -136,10 +136,11 @@ func (m *Model) handleSetupKey(msg tea.KeyMsg) tea.Cmd {
 		return checkSetupBrowser(m.appContext, setupBrowsers[m.setupSelected].spec)
 	case "esc":
 		m.setupOpen = false
-		if m.youtubeMusicClient == nil && !m.youtubeMusicLoading {
+		if m.youtubeMusicClient == nil && !m.youtubeMusicLoading && !m.youtubeMusicSigningIn {
 			// Load anyway so the library explains what is missing.
 			m.youtubeMusicLoading = true
-			return readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser)
+			m.youtubeMusicSigningIn = true
+			return readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser, m.youtubeMusicStore)
 		}
 	}
 	return nil
@@ -169,8 +170,9 @@ func (m *Model) finishSetup() tea.Cmd {
 	m.setupOpen = false
 	m.setupFolder.Blur()
 	m.youtubeMusicLoading = true
+	m.youtubeMusicSigningIn = true
 	m.youtubeMusicErr = nil
-	return tea.Batch(readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser), readMusicCacheSize(m.youtubeMusicCache))
+	return tea.Batch(readYouTubeMusicLibrary(m.appContext, m.persistedSettings.Browser, m.youtubeMusicStore), readMusicCacheSize(m.youtubeMusicCache))
 }
 
 func (m Model) setupView() string {
