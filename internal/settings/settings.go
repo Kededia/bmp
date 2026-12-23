@@ -14,6 +14,7 @@ type State struct {
 	Volume   int        `json:"volume"`
 	Muted    bool       `json:"muted,omitempty"`
 	Shuffle  bool       `json:"shuffle,omitempty"`
+	Snow     bool       `json:"snow"`
 	Browser  string     `json:"browser,omitempty"`
 	MusicDir string     `json:"music_dir,omitempty"`
 	Music    MusicState `json:"music,omitempty"`
@@ -39,7 +40,7 @@ type MusicState struct {
 }
 
 func defaultState() State {
-	return State{Volume: 10, Music: MusicState{TrackIndex: -1, LoopTrackIndex: -1}}
+	return State{Volume: 10, Snow: true, Music: MusicState{TrackIndex: -1, LoopTrackIndex: -1}}
 }
 
 // Load reads the settings file. A missing file is a normal first launch.

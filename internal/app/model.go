@@ -206,6 +206,7 @@ type Model struct {
 	coverImage                    image.Image
 	coverRender                   *coverRender
 	spectrumTicking               bool
+	snowTicks                     int
 	persistedSettings             settings.State
 	settingsErr                   error
 	settingsDirty                 bool
@@ -248,6 +249,7 @@ type Model struct {
 var themeCommands = []theme.Theme{
 	theme.Cyberpunk, theme.Phosphor, theme.Amethyst, theme.Nord,
 	theme.Synthwave, theme.Ember, theme.Glacier, theme.Acid, theme.Gold,
+	theme.Christmas,
 }
 
 func themeByName(name string) theme.Theme {
@@ -605,6 +607,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			return m, nil
 		}
 		command := m.refreshPlayback()
+		if m.youtubeMusicPlayback.State == playback.StatePlaying {
+			m.snowTicks++
+		}
 		if !spectrumRefreshActive(m.youtubeMusicPlayback.State) {
 			m.spectrumTicking = false
 			return m, command
@@ -1026,10 +1031,13 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 				m.paletteOpen = false
 				switch m.paletteSelected {
 				case len(themeCommands):
-					m.openSetup()
+					m.paletteOpen = true
+					m.toggleSnow()
 				case len(themeCommands) + 1:
-					return m, m.openServerSetup()
+					m.openSetup()
 				case len(themeCommands) + 2:
+					return m, m.openServerSetup()
+				case len(themeCommands) + 3:
 					m.paletteOpen = true
 					if m.updateTag != "" {
 						m.restart = true
@@ -1044,11 +1052,11 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 					m.applyTheme(themeCommands[m.paletteSelected])
 				}
 			case "up":
-				// The three entries after the themes open setup and the
-				// server, and check for updates.
-				m.paletteSelected = (m.paletteSelected + len(themeCommands) + 2) % (len(themeCommands) + 3)
+				// The four entries after the themes switch the snow, open
+				// setup and the server, and check for updates.
+				m.paletteSelected = (m.paletteSelected + len(themeCommands) + 3) % (len(themeCommands) + 4)
 			case "down":
-				m.paletteSelected = (m.paletteSelected + 1) % (len(themeCommands) + 3)
+				m.paletteSelected = (m.paletteSelected + 1) % (len(themeCommands) + 4)
 			}
 			return m, nil
 		}
@@ -1338,7 +1346,7 @@ func (m Model) View() string {
 	panel := ui.Panel("MUSIC", serverDot, m.musicMainView(m.width, m.height), m.width, m.height, true, m.colors, folderSize, hints...)
 
 	rendered := lipgloss.NewStyle().Background(m.colors.Background).Render(panel)
-	return m.withCover(enforceThemeBackground(rendered, m.colors.Background))
+	return m.withCover(m.withSnow(enforceThemeBackground(rendered, m.colors.Background)))
 }
 
 func (m Model) paletteView() string {
@@ -1360,16 +1368,24 @@ func (m Model) paletteView() string {
 		style := lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(index == m.paletteSelected)
 		lines = append(lines, cursor+style.Render(label))
 	}
-	cursor := "  "
+	snowCursor := "  "
 	if m.paletteSelected == len(themeCommands) {
+		snowCursor = lipgloss.NewStyle().Foreground(m.colors.Magenta).Bold(true).Render("> ")
+	}
+	snowLabel := "snow while playing"
+	if m.persistedSettings.Snow {
+		snowLabel += "  ✓"
+	}
+	cursor := "  "
+	if m.paletteSelected == len(themeCommands)+1 {
 		cursor = lipgloss.NewStyle().Foreground(m.colors.Magenta).Bold(true).Render("> ")
 	}
 	serverCursor := "  "
-	if m.paletteSelected == len(themeCommands)+1 {
+	if m.paletteSelected == len(themeCommands)+2 {
 		serverCursor = lipgloss.NewStyle().Foreground(m.colors.Magenta).Bold(true).Render("> ")
 	}
 	updateCursor := "  "
-	if m.paletteSelected == len(themeCommands)+2 {
+	if m.paletteSelected == len(themeCommands)+3 {
 		updateCursor = lipgloss.NewStyle().Foreground(m.colors.Magenta).Bold(true).Render("> ")
 	}
 	updateLabel := "check for updates"
@@ -1379,9 +1395,10 @@ func (m Model) paletteView() string {
 		updateLabel += " · " + m.updateStatus
 	}
 	lines = append(lines, "", lipgloss.NewStyle().Foreground(m.colors.Muted).Render("SETUP"),
-		cursor+lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(m.paletteSelected == len(themeCommands)).Render("browser and music folder"),
-		serverCursor+lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(m.paletteSelected == len(themeCommands)+1).Render("BMP server (share with phones)"),
-		updateCursor+lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(m.paletteSelected == len(themeCommands)+2).Render(updateLabel))
+		snowCursor+lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(m.paletteSelected == len(themeCommands)).Render(snowLabel),
+		cursor+lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(m.paletteSelected == len(themeCommands)+1).Render("browser and music folder"),
+		serverCursor+lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(m.paletteSelected == len(themeCommands)+2).Render("BMP server (share with phones)"),
+		updateCursor+lipgloss.NewStyle().Foreground(m.colors.Foreground).Bold(m.paletteSelected == len(themeCommands)+3).Render(updateLabel))
 	lines = append(lines, "", ui.Shortcuts(m.colors,
 		ui.Hint{Key: "↑↓", Label: "select"},
 		ui.Hint{Key: "↵", Label: "apply"},
@@ -1390,7 +1407,7 @@ func (m Model) paletteView() string {
 	content := strings.Join(lines, "\n")
 	box := lipgloss.NewStyle().
 		Width(boxWidth).
-		Padding(1, 2).
+		Padding(0, 2).
 		Border(lipgloss.DoubleBorder()).
 		BorderForeground(m.colors.Magenta).
 		Foreground(m.colors.Foreground).

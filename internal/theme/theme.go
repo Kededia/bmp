@@ -140,3 +140,17 @@ var Gold = Theme{
 	Green:      lipgloss.Color("#C6F432"),
 	Red:        lipgloss.Color("#FF5A36"),
 }
+
+// Christmas is a festive theme: holly green, Santa red and gold on dark fir.
+var Christmas = Theme{
+	Name:       "Christmas",
+	Background: lipgloss.Color("#04120B"),
+	Foreground: lipgloss.Color("#FFF8EC"),
+	Muted:      lipgloss.Color("#7E9A86"),
+	Border:     lipgloss.Color("#2B5A3C"),
+	Cyan:       lipgloss.Color("#2FD673"),
+	Magenta:    lipgloss.Color("#FF4545"),
+	Yellow:     lipgloss.Color("#FFD35C"),
+	Green:      lipgloss.Color("#A4E86B"),
+	Red:        lipgloss.Color("#FF7A6B"),
+}

@@ -60,6 +60,8 @@ type coverRender struct {
 	generation int
 	// draw is the escape sequence the current view puts on its last line.
 	draw string
+	// The cells the cover and the background around it take on the screen.
+	row, column, width, height int
 }
 
 // fetchCover reads the cover from the covers folder of the music folder,
@@ -192,7 +194,9 @@ func (m Model) placeCover(row, column, width, height, cols, rows int, around str
 		}
 		render.key, render.sixel = key, encoded.String()
 	}
-	signature := fmt.Sprintf("%s %d %d\n%s", key, row, column, around)
+	render.row, render.column, render.width, render.height = row, column, width, height
+	// Lines step over the cover only while it snows, so a switch redraws it.
+	signature := fmt.Sprintf("%s %d %d %t\n%s", key, row, column, m.snowing(), around)
 	if signature != render.signature {
 		render.signature = signature
 		render.generation++
